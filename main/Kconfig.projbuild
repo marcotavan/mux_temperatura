@@ -11,10 +11,6 @@ config CT_RELAY_ACTIVE_LEVEL
     depends on CT_BOARD_4RELAY
     range 0 1
     default 1
-config CT_FLOW_CLOSE_MS
-    int "Conferma chiusura flussostato (ms, apertura immediata al campionamento)"
-    range 0 1000
-    default 50
 config CT_STATUS_LED_GPIO
     int "GPIO LED semplice di stato (-1 disabilita)"
     range -1 48

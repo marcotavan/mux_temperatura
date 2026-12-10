@@ -27,7 +27,7 @@ Per WROOM usare `esp32`, per C3 usare `esp32c3`.
 Su `esp32` il profilo Relay X4 e abilitato per default: per una scheda WROOM
 generica disabilitarlo in **Centrale termica > Scheda ESP32 Relay X4**.
 Il [pinout e comportamento Relay X4](docs/scheda-4-rele.md) sostituisce le
-indicazioni C6 per LED, ingresso flussostato e numerazione rele.
+indicazioni C6 per LED e numerazione rele.
 Per C6 il file `sdkconfig.defaults.esp32c6` seleziona flash da 4 MiB,
 la tabella `partitions.csv` con due slot OTA da 1920 KiB e il rollback di avvio.
 Sono adatti sia ESP32-C6-DevKitC-1 sia ESP32-C6-DevKitM-1, con almeno 4 MiB di flash.
@@ -276,10 +276,10 @@ La discovery viene ripubblicata ogni ciclo per gestire anche il riavvio di Home 
 
 Per le funzioni introdotte nella versione 0.2.0 e verificata la compilazione C6
 con LED RGB, doppia partizione OTA e rollback, incluso il controllo dimensioni.
-La suite attuale comprende nove test host sul codice C di backoff, pulsante e replica flussostato:
-limite e ripartenza del backoff, uptime oltre 32 bit, soglie al rilascio,
-pulsante premuto all'avvio e rimbalzo del contatto, piu avvio del flussostato aperto/chiuso,
-conferma di chiusura, apertura senza ritardo e rimbalzi. Con MSVC installato:
+La suite attuale comprende otto test host sul codice C di backoff, pulsante
+e recupero sonde: soglie di tre cicli, azzeramento dopo una lettura valida
+ed escalation al riavvio. I test richiedono MSVC installato; sul sistema
+attuale non sono stati eseguiti per assenza del compilatore.
 
 ```powershell
 python tests/test_control_policy.py
