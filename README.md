@@ -227,7 +227,15 @@ vale 26 per ESP32. Entrambi valgono -1 (disabilitati) per C3/C6; impostare
 entrambi a -1 sulle schede senza questo cablaggio. GPIO uguali, non utilizzabili
 come uscite o condivisi con sonde/pulsante setup vengono rifiutati all'avvio.
 Un corto ancora presente non viene risolto dal ciclo di alimentazione.
-Il recupero dopo guasti deve ancora essere verificato fisicamente sul banco.
+Prova su scheda installata del 10 dicembre 2026: caricato via seriale il firmware
+0.4.0 con tabella OTA; dopo reset manuale osservati MQTT connesso e letture
+valide di sei sonde per due cicli. La sonda ritorno pavimenti
+`3a01192e4d8eca28` ha restituito 34,19 gradi C nell'ultimo ciclo osservato.
+Durante la successiva prova di scollegamento sonde l'utente ha confermato
+l'intervento dei rele. COM3 non era piu disponibile durante questa prova:
+sequenza e durata degli impulsi non sono state misurate via seriale.
+Resta da confermare la ripresa delle letture dopo la riconnessione delle sonde,
+oltre al recupero da blocco del task e all'escalation al riavvio.
 Verificare: avvio e salvataggio setup senza scatto del rele; scollegamento di
 tutte le sonde note per tre cicli con sequenza DATA OFF, VCC OFF per 3 secondi,
 VCC ON, DATA ON dopo 1 secondo; ritorno
