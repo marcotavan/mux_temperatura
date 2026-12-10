@@ -1,4 +1,14 @@
-# ESP32 Relay X4: sonde e replica flussostato
+# ESP32 Relay X4: collegamenti attuali e storico
+
+Configurazione attuale: rele 1/GPIO32 e 2/GPIO33 disponibili via MQTT;
+rele 3/GPIO25 interrompe VCC sonde e rele 4/GPIO26 interrompe DATA, entrambi
+su COM-NC e diseccitati normalmente. Il flussostato non viene letto.
+La sonda `3a01192e4d8eca28` e sul tubo 4, uscita 3 del Cordivari: ritorno pavimenti.
+Per sequenza e verifiche vedere il [README](../README.md#collegamenti).
+
+## Storico della versione con replica flussostato (superato)
+
+I collegamenti e le prove sotto sono storici e non vanno applicati al cablaggio attuale.
 
 Profilo per la scheda gia installata, basato sul
 [pinout ESPHome Devices](https://devices.esphome.io/devices/esp32-relay-x4/).

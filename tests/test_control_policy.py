@@ -33,6 +33,10 @@ class Flow(ctypes.Structure):
     _fields_ = [("pending", ctypes.c_bool), ("closed", ctypes.c_bool), ("since", ctypes.c_int64)]
 
 
+class SensorRecovery(ctypes.Structure):
+    _fields_ = [("failed_cycles", ctypes.c_uint), ("power_cycle_attempted", ctypes.c_bool)]
+
+
 class ControlPolicyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -41,6 +45,7 @@ class ControlPolicyTest(unittest.TestCase):
         source = path / "policy.c"
         source.write_text('''#include "control_policy.h"
 unsigned retry(ct_retry_policy_t *p, int64_t now) { return ct_retry_delay(p, now); }
+int recovery(ct_sensor_recovery_t *p, int failed, int relays) { return ct_sensor_recovery_update(p, failed != 0, relays != 0); }
 int button(ct_button_t *p, int pressed, int64_t now) { return ct_button_update(p, pressed != 0, now); }
 int flow(ct_flow_follow_t *p, int closed, int64_t now, unsigned delay) { return ct_flow_follow_update(p, closed != 0, now, delay); }
 ''', encoding="utf-8")
@@ -48,11 +53,13 @@ int flow(ct_flow_follow_t *p, int closed, int64_t now, unsigned delay) { return 
                         "/I" + str(COMPILER_BIN.parents[2] / "include"), "/I" + str(ROOT / "main"),
                         "/c", str(source), "/Fo" + str(path / "policy.obj")], check=True)
         subprocess.run([str(COMPILER_BIN / "link.exe"), "/nologo", "/dll", "/noentry",
-                        "/nodefaultlib", "/export:retry", "/export:button", "/export:flow",
+                        "/nodefaultlib", "/export:retry", "/export:button", "/export:flow", "/export:recovery",
                         f"/out:{path / 'policy.dll'}", str(path / "policy.obj")], check=True)
         cls.dll = ctypes.CDLL(str(path / "policy.dll"))
         cls.dll.retry.argtypes = [ctypes.POINTER(Retry), ctypes.c_int64]
         cls.dll.retry.restype = ctypes.c_uint
+        cls.dll.recovery.argtypes = [ctypes.POINTER(SensorRecovery), ctypes.c_int, ctypes.c_int]
+        cls.dll.recovery.restype = ctypes.c_int
         cls.dll.button.argtypes = [ctypes.POINTER(Button), ctypes.c_int, ctypes.c_int64]
         cls.dll.button.restype = ctypes.c_int
         cls.dll.flow.argtypes = [ctypes.POINTER(Flow), ctypes.c_int, ctypes.c_int64, ctypes.c_uint]
@@ -77,6 +84,26 @@ int flow(ct_flow_follow_t *p, int closed, int64_t now, unsigned delay) { return 
         policy = Retry()
         actual = [self.dll.retry(ctypes.byref(policy), 1000) for _ in range(12)]
         self.assertEqual(actual, [0, 1, 2, 4, 8, 16, 32, 60, 60, 60, 60, 60])
+
+    def test_sensor_recovery_escalates_after_two_sets_of_three_failures(self):
+        state = SensorRecovery()
+        self.assertEqual([self.dll.recovery(ctypes.byref(state), 1, 1) for _ in range(6)],
+                         [0, 0, 1, 0, 0, 2])
+
+    def test_sensor_success_clears_failure_and_power_cycle_history(self):
+        state = SensorRecovery()
+        for _ in range(3):
+            self.dll.recovery(ctypes.byref(state), 1, 1)
+        self.assertEqual(self.dll.recovery(ctypes.byref(state), 0, 1), 0)
+        self.assertEqual([self.dll.recovery(ctypes.byref(state), 1, 1) for _ in range(3)], [0, 0, 1])
+        self.dll.recovery(ctypes.byref(state), 0, 1)
+        for _ in range(10):
+            self.assertEqual(self.dll.recovery(ctypes.byref(state), 1, 1), 0)
+            self.assertEqual(self.dll.recovery(ctypes.byref(state), 0, 1), 0)
+
+    def test_sensor_recovery_without_relays_restarts_after_three_failures(self):
+        state = SensorRecovery()
+        self.assertEqual([self.dll.recovery(ctypes.byref(state), 1, 0) for _ in range(3)], [0, 0, 2])
 
     def test_ten_minute_cycle_and_64_bit_uptime(self):
         start = 2**33

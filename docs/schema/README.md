@@ -1,5 +1,9 @@
 # Schema dei collegamenti ESP32 Relay X4
 
+Gli schemi allegati rappresentano la precedente versione con flussostato.
+Per il cablaggio attuale usare il [README](../../README.md#collegamenti):
+rele 3 su VCC sonde, rele 4 su DATA, entrambi COM-NC.
+
 - [PDF A4 orizzontale, due pagine](schema-relay-x4.pdf)
 - [Collegamenti, PNG](01-collegamenti-relay-x4.png) / [SVG vettoriale](01-collegamenti-relay-x4.svg)
 - [Pinout retro, PNG](02-pinout-retro-relay-x4.png) / [SVG vettoriale](02-pinout-retro-relay-x4.svg)

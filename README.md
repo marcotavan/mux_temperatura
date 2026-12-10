@@ -7,8 +7,9 @@ Fino a 8 DS18B20 su un unico bus 1-Wire; letture ogni 15 secondi,
 invio MQTT e discovery Home Assistant.
 
 Dalla versione corrente il target `esp32` include il profilo per la
-[scheda ESP32 Relay X4 gia installata](docs/scheda-4-rele.md): i quattro rele
-sono comandabili indipendentemente via MQTT e Home Assistant MQTT discovery.
+[scheda ESP32 Relay X4 gia installata](docs/scheda-4-rele.md): i rele 1 e 2
+sono disponibili via MQTT e Home Assistant MQTT discovery; i rele 3 e 4
+sono riservati al recupero delle sonde (VCC e DATA).
 Al riavvio restano tutti OFF; i comandi retained vengono ignorati per evitare
 che un vecchio comando li riattivi alla riconnessione.
 
@@ -43,9 +44,10 @@ MQTT viene avviato dopo l'assegnazione dell'IP Wi-Fi.
 Il GPIO 4 e l'indirizzo del broker sono segnaposto da verificare prima del collegamento.
 Non usare pin occupati da flash, USB, console o periferiche della specifica scheda.
 
-Per la scheda Relay X4, Home Assistant scopre quattro interruttori MQTT.
+Per la scheda Relay X4, Home Assistant scopre due interruttori MQTT (rele 1 e 2).
 In alternativa pubblicare `ON` oppure `OFF` ai topic
-`centrale/<nodo>/relay/1/set` fino a `centrale/<nodo>/relay/4/set`.
+`centrale/<nodo>/relay/1/set` e `centrale/<nodo>/relay/2/set`. I comandi per i rele 3 e 4 vengono ignorati
+e la loro vecchia discovery viene rimossa.
 Lo stato viene pubblicato retained su `centrale/<nodo>/relay/<n>/state`.
 Il broker deve limitare la pubblicazione dei topic `/set` ai client autorizzati.
 Il flussostato non viene letto né usato dal firmware.
@@ -190,10 +192,62 @@ quando si prova la scheda senza cablaggio: non sostituisce quello esterno.
 Senza sonde registra lo stato di attesa e non avvia conversioni.
 Dopo un timeout o uno stato RMT non valido reinizializza il bus al termine
 del ciclo, conservando gli indirizzi delle sonde gia note.
+Anche un ciclo senza alcuna lettura valida dalle sonde note provoca la
+reinizializzazione. Dopo tre cicli consecutivi falliti viene tolta e ripristinata
+l'alimentazione delle sonde tramite il rele NC, se configurato. Dopo altri tre
+cicli falliti viene riavviato l'ESP32; senza rele si riavvia dopo i primi tre.
+Una singola sonda guasta non provoca riavvii se le altre continuano a rispondere.
+Una linea dati bassa prima della ricerca viene trattata come guasto anche
+all'avvio. Senza sonde e con linea alta la scheda resta invece in attesa.
+Un timer separato riavvia l'ESP32 se il ciclo, inclusa la ricreazione del bus,
+non termina entro 60 secondi; il timer non conta la normale pausa tra letture.
+Il motivo del reset viene scritto nel log all'avvio.
+Sulla scheda ESP32_Relay_X4 confermata si usano due rele attivi HIGH:
+
+| Rele | GPIO | Collegamento COM-NC |
+| --- | --- | --- |
+| 4 | 26 | DATA tra ESP32 (GPIO 4) e adattatore sonde |
+| 3 | 25 | VCC a 3,3 V dell'adattatore sonde |
+
+I rele 1 (GPIO 32) e 2 (GPIO 33) restano liberi e non vengono configurati.
+LOW = bobina diseccitata e contatto NC chiuso; HIGH apre il contatto.
+Collegare 3,3 V a COM del rele 3 e NC al positivo dell'adattatore, compreso il
+pull-up esterno da 4,7 kohm; GND resta comune. NO non viene usato.
+Non interrompere l'alimentazione dell'ESP32 o della bobina stessa.
+Il driver RMT viene rimosso e DATA impostato come ingresso senza pull-up/down
+prima di aprire DATA con il rele 4. Dopo 50 ms viene aperto VCC con il rele 3.
+Dopo 3 secondi il rele 3 viene rilasciato ripristinando VCC; si attende
+1 secondo prima di rilasciare il rele 4 e ripristinare DATA. Dopo altri 50 ms
+si ricrea il bus conservando le ROM note.
+Entrambi i rele restano diseccitati all'avvio normale e dopo il salvataggio del setup.
+Dopo un riavvio causato dalla protezione sonde o da panic/watchdog viene
+eseguito il ciclo di spegnimento prima di inizializzare il bus.
+In menuconfig, GPIO rele NC alimentazione sonde vale 25 e GPIO rele NC DATA
+vale 26 per ESP32. Entrambi valgono -1 (disabilitati) per C3/C6; impostare
+entrambi a -1 sulle schede senza questo cablaggio. GPIO uguali, non utilizzabili
+come uscite o condivisi con sonde/pulsante setup vengono rifiutati all'avvio.
+Un corto ancora presente non viene risolto dal ciclo di alimentazione.
+Il recupero dopo guasti deve ancora essere verificato fisicamente sul banco.
+Verificare: avvio e salvataggio setup senza scatto del rele; scollegamento di
+tutte le sonde note per tre cicli con sequenza DATA OFF, VCC OFF per 3 secondi,
+VCC ON, DATA ON dopo 1 secondo; ritorno
+delle letture dopo riconnessione; riavvio dopo altri tre cicli senza letture.
+Verificare anche che scollegare una sola sonda, con altre ancora leggibili,
+non provochi impulsi. Non provocare corti per eseguire queste prove.
 Lunghezze e disposizione dei cavi saranno da valutare sull'impianto;
 provare prima le sonde con collegamenti corti.
 
 ## Home Assistant
+
+Mappatura sonde confermata sull'impianto:
+
+| ROM | Posizione | Tubo / collegamento |
+| --- | --- | --- |
+| `3a01192e4d8eca28` | Ritorno pavimenti | Tubo 4, uscita 3 del Cordivari |
+
+Questa sonda sostituisce la precedente indicazione "Temperatura ambiente
+centrale termica". La tabella documenta il cablaggio; il nome dell'entita
+si modifica in Home Assistant.
 
 Occorrono un broker (per esempio Mosquitto) e l'integrazione MQTT configurata
 in Home Assistant, con il prefisso discovery predefinito `homeassistant`.

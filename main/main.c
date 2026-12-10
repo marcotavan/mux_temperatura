@@ -8,6 +8,10 @@
 #include "freertos/event_groups.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_attr.h"
+#include "esp_timer.h"
+#include "driver/gpio.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -20,6 +24,7 @@
 #include "reconnect.h"
 #include "esp_ota_ops.h"
 #include "plant.h"
+#include "control_policy.h"
 
 #define MAX_SENSORS 8
 #define MQTT_UP BIT0
@@ -35,6 +40,75 @@ typedef struct {
 static sensor_t sensors[MAX_SENSORS];
 static int sensor_count;
 static ct_settings_t settings;
+#define SENSOR_RECOVERY_MAGIC 0x53454e53U
+// Keep the request across esp_restart(), not just deep sleep. Only trust it
+// after a software reset: RTC no-init memory is unspecified at power-on.
+RTC_NOINIT_ATTR static uint32_t sensor_recovery_pending;
+
+static bool sensor_relays_enabled(void)
+{
+    return CONFIG_CT_SENSOR_POWER_RELAY_GPIO >= 0 && CONFIG_CT_SENSOR_DATA_RELAY_GPIO >= 0;
+}
+
+static void init_sensor_relay_pin(int pin)
+{
+    // Load the inactive output latch before enabling the output: NC stays closed.
+    ESP_ERROR_CHECK((GPIO_IS_VALID_OUTPUT_GPIO(pin) && pin != CONFIG_CT_GPIO &&
+                     pin != CONFIG_CT_SETUP_BUTTON_GPIO) ? ESP_OK : ESP_ERR_INVALID_ARG);
+    ESP_ERROR_CHECK(gpio_set_level(pin, 0));
+    gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << pin,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&cfg));
+}
+
+static void init_sensor_relays(void)
+{
+    const int power = CONFIG_CT_SENSOR_POWER_RELAY_GPIO;
+    const int data = CONFIG_CT_SENSOR_DATA_RELAY_GPIO;
+    ESP_ERROR_CHECK(((power < 0 && data < 0) ||
+                     (sensor_relays_enabled() && power != data)) ? ESP_OK : ESP_ERR_INVALID_ARG);
+    if (!sensor_relays_enabled()) return;
+#if CONFIG_CT_BOARD_4RELAY
+    // The MQTT relay controller reserves exactly these two physical outputs.
+    ESP_ERROR_CHECK((power == 25 && data == 26 && CONFIG_CT_RELAY_ACTIVE_LEVEL == 1)
+                    ? ESP_OK : ESP_ERR_INVALID_ARG);
+#endif
+    init_sensor_relay_pin(power);
+    init_sensor_relay_pin(data);
+}
+
+// Call only after releasing the RMT bus (or before creating it at startup).
+static void cycle_sensor_power(void)
+{
+    if (!sensor_relays_enabled()) return;
+    ESP_ERROR_CHECK(gpio_reset_pin(CONFIG_CT_GPIO));
+    ESP_ERROR_CHECK(gpio_set_direction(CONFIG_CT_GPIO, GPIO_MODE_INPUT));
+    ESP_ERROR_CHECK(gpio_set_pull_mode(CONFIG_CT_GPIO, GPIO_FLOATING));
+    ESP_LOGW(TAG, "Recupero sonde: apertura DATA (rele 4), poi VCC (rele 3)");
+    ESP_ERROR_CHECK(gpio_set_level(CONFIG_CT_SENSOR_DATA_RELAY_GPIO, 1));
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ESP_ERROR_CHECK(gpio_set_level(CONFIG_CT_SENSOR_POWER_RELAY_GPIO, 1));
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    ESP_ERROR_CHECK(gpio_set_level(CONFIG_CT_SENSOR_POWER_RELAY_GPIO, 0));
+    ESP_LOGW(TAG, "Rele 3 rilasciato: VCC ON; attesa 1 secondo prima di richiudere DATA");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    ESP_ERROR_CHECK(gpio_set_level(CONFIG_CT_SENSOR_DATA_RELAY_GPIO, 0));
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ESP_LOGW(TAG, "Rele 4 rilasciato: DATA collegata, recupero alimentazione terminato");
+}
+
+static void reading_deadline(void *arg)
+{
+    (void)arg;
+    ESP_LOGE(TAG, "Ciclo sonde bloccato per 60 secondi: riavvio ESP32");
+    sensor_recovery_pending = SENSOR_RECOVERY_MAGIC;
+    esp_restart();
+}
 
 static void publish(const char *topic, const char *payload, bool retain)
 {
@@ -147,12 +221,13 @@ static onewire_bus_handle_t create_bus(void)
     return bus;
 }
 
-static void recover_bus(onewire_bus_handle_t *bus)
+static void recover_bus(onewire_bus_handle_t *bus, bool power_cycle)
 {
     // A timed-out RMT reception may leave the driver's RX channel busy.
     // Release sensor handles before replacing their underlying bus, retaining ROM identities.
     for (int i = 0; i < sensor_count; i++) ESP_ERROR_CHECK(ds18b20_del_device(sensors[i].handle));
     ESP_ERROR_CHECK(onewire_bus_del(*bus));
+    if (power_cycle) cycle_sensor_power();
     *bus = create_bus();
     for (int i = 0; i < sensor_count; i++) {
         onewire_device_t dev = { .bus = *bus, .address = sensors[i].rom };
@@ -165,6 +240,8 @@ static void recover_bus(onewire_bus_handle_t *bus)
 void app_main(void)
 {
     ct_plant_gpio_init();
+    init_sensor_relays();
+    ESP_LOGI(TAG, "Avvio; motivo reset: %d", (int)esp_reset_reason());
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -215,15 +292,34 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_mqtt_client_register_event(mqtt, ESP_EVENT_ANY_ID, mqtt_event, NULL));
     ct_plant_start(mqtt, node, availability);
     bool mqtt_started = false;
+    esp_timer_handle_t reading_guard;
+    const esp_timer_create_args_t guard_args = {
+        .callback = reading_deadline,
+        .name = "sonde_guard",
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&guard_args, &reading_guard));
+    ESP_ERROR_CHECK(esp_timer_start_once(reading_guard, 60000000ULL));
+    // A stalled reading task restarts the ESP32 via the guard. Reset the sensors
+    // too after a fault, while keeping ordinary power-on/setup restarts passive.
+    esp_reset_reason_t reason = esp_reset_reason();
+    if ((reason == ESP_RST_SW && sensor_recovery_pending == SENSOR_RECOVERY_MAGIC) || reason == ESP_RST_PANIC || reason == ESP_RST_TASK_WDT ||
+        reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT) cycle_sensor_power();
+    sensor_recovery_pending = 0;
     onewire_bus_handle_t bus = create_bus();
     bool boot_checked = false;
+    ESP_ERROR_CHECK(esp_timer_stop(reading_guard));
+    ct_sensor_recovery_t recovery = {0};
     TickType_t wake = xTaskGetTickCount();
     while (true) {
+        ESP_ERROR_CHECK(esp_timer_start_once(reading_guard, 60000000ULL));
         if (!mqtt_started && (xEventGroupGetBits(events) & WIFI_UP)) {
             ESP_ERROR_CHECK(esp_mqtt_client_start(mqtt));
             mqtt_started = true;
         }
-        esp_err_t scan_result = scan(bus);
+        // No transaction is active here: a low idle bus cannot communicate.
+        bool bus_low = gpio_get_level(CONFIG_CT_GPIO) == 0;
+        esp_err_t scan_result = bus_low ? ESP_ERR_INVALID_STATE : scan(bus);
+        if (bus_low) ESP_LOGW(TAG, "Linea dati 1-Wire bloccata bassa");
         esp_err_t conversion = scan_result;
         if (scan_result == ESP_OK) {
             if (sensor_count) conversion = ds18b20_trigger_temperature_conversion_for_all(bus);
@@ -241,6 +337,7 @@ void app_main(void)
             .mqtt_connected = connected,
         };
         snprintf(probe_snapshot.node, sizeof(probe_snapshot.node), "%s", node);
+        int valid_count = 0;
         if (connected) publish(availability, "online", true);
         for (int i = 0; i < sensor_count; i++) {
             float temperature = NAN;
@@ -255,6 +352,7 @@ void app_main(void)
                 .temperature = valid ? temperature : 0.0f,
                 .valid = valid,
             };
+            if (valid) valid_count++;
             if (valid) ESP_LOGI(TAG, "%016" PRIx64 ": %.2f C", sensors[i].rom, temperature);
             else ESP_LOGW(TAG, "%016" PRIx64 ": lettura non valida (%s)", sensors[i].rom, esp_err_to_name(err));
             if (!connected) continue;
@@ -269,7 +367,15 @@ void app_main(void)
             }
         }
         ct_setup_probe_status_update(&probe_snapshot);
-        if (recover) recover_bus(&bus);
+        bool failed = bus_low || (sensor_count > 0 ? valid_count == 0 : conversion != ESP_OK);
+        int action = ct_sensor_recovery_update(&recovery, failed, sensor_relays_enabled());
+        if (action == 2) {
+            ESP_LOGE(TAG, "Guasto sonde persistente dopo recupero: riavvio ESP32");
+            sensor_recovery_pending = SENSOR_RECOVERY_MAGIC;
+            esp_restart();
+        }
+        if (recover || failed) recover_bus(&bus, action == 1);
+        ESP_ERROR_CHECK(esp_timer_stop(reading_guard));
         if (!boot_checked) {
             esp_ota_img_states_t state;
             const esp_partition_t *running = esp_ota_get_running_partition();

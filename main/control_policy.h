@@ -2,6 +2,28 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+typedef struct {
+    unsigned failed_cycles;
+    bool power_cycle_attempted;
+} ct_sensor_recovery_t;
+
+// 0: keep reading, 1: power-cycle sensors, 2: restart ESP32.
+static inline int ct_sensor_recovery_update(ct_sensor_recovery_t *p, bool failed, bool relays)
+{
+    if (!failed) {
+        p->failed_cycles = 0;
+        p->power_cycle_attempted = false;
+        return 0;
+    }
+    if (++p->failed_cycles < 3) return 0;
+    p->failed_cycles = 0;
+    if (relays && !p->power_cycle_attempted) {
+        p->power_cycle_attempted = true;
+        return 1;
+    }
+    return 2;
+}
+
 // All times are milliseconds. A ten-minute outage starts another fast cycle.
 typedef struct {
     int64_t cycle_start;

@@ -14,6 +14,12 @@ static bool relay_states[RELAY_COUNT];
 static esp_mqtt_client_handle_t client;
 static char identity[32], availability_topic[96];
 
+static bool relay_reserved(unsigned index)
+{
+    return relay_gpios[index] == CONFIG_CT_SENSOR_POWER_RELAY_GPIO ||
+           relay_gpios[index] == CONFIG_CT_SENSOR_DATA_RELAY_GPIO;
+}
+
 static void publish(const char *topic, const char *payload, bool retain)
 {
     int id = esp_mqtt_client_enqueue(client, topic, payload, 0, 1, retain, true);
@@ -132,6 +138,14 @@ void ct_plant_mqtt_connected(bool connected)
     if (msg_id < 0) ESP_LOGW(TAG, "Sottoscrizione comandi rele fallita");
     remove_old_diagnostics();
     for (unsigned i = 0; i < RELAY_COUNT; i++) {
+        if (relay_reserved(i)) {
+            // Remove discovery retained by older firmware; never expose power
+            // recovery contacts as user-controlled MQTT switches.
+            char topic[144];
+            snprintf(topic, sizeof(topic), "homeassistant/switch/%s_relay_%u/config", identity, i + 1);
+            publish(topic, "", true);
+            continue;
+        }
         relay_discovery(i);
         publish_relay_state(i);
     }
@@ -146,6 +160,7 @@ void ct_plant_mqtt_data(const char *topic, int topic_len, const char *data, int 
     if (!topic || !data || retained || data_len <= 0) return;
     char expected[128];
     for (unsigned i = 0; i < RELAY_COUNT; i++) {
+        if (relay_reserved(i)) continue;
         snprintf(expected, sizeof(expected), "centrale/%s/relay/%u/set", identity, i + 1);
         if (topic_len != (int)strlen(expected) || memcmp(topic, expected, topic_len) != 0) continue;
         bool on;
